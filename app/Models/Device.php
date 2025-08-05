@@ -37,6 +37,40 @@ class Device extends Model
     ];
 
     /**
+     * Regras de validação
+     */
+    public static function rules()
+    {
+        return [
+            'name' => 'required|string|max:255',
+            'serial_number' => 'required|string|max:255|unique:devices,serial_number',
+            'ip_address' => 'required|ip',
+            'port' => 'required|integer|min:1|max:65535',
+            'username' => 'nullable|string|max:255',
+            'password' => 'nullable|string|max:255',
+            'type' => 'required|in:entrance,exit,both',
+            'location' => 'nullable|string|max:255',
+            'status' => 'required|in:online,offline,maintenance',
+            'capabilities' => 'nullable|array',
+            'is_active' => 'boolean',
+        ];
+    }
+
+    /**
+     * Mensagens de validação personalizadas
+     */
+    public static function messages()
+    {
+        return [
+            'serial_number.unique' => 'Este número de série já está sendo usado por outro dispositivo.',
+            'ip_address.ip' => 'O endereço IP deve ser válido.',
+            'port.integer' => 'A porta deve ser um número inteiro.',
+            'port.min' => 'A porta deve ser maior que 0.',
+            'port.max' => 'A porta deve ser menor que 65536.',
+        ];
+    }
+
+    /**
      * Relacionamento com grupos de acesso (many-to-many)
      */
     public function accessGroups()

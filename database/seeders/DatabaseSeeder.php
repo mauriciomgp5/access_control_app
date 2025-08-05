@@ -20,5 +20,8 @@ class DatabaseSeeder extends Seeder
             'email' => 'test@example.com',
             'password' => bcrypt('12345678'),
         ]);
+        $this->call([
+            AccessControlSeeder::class,
+        ]);
     }
 }

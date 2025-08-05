@@ -13,7 +13,15 @@ class ListAccessLogs extends ListRecords
     protected function getHeaderActions(): array
     {
         return [
-            Actions\CreateAction::make(),
+            Actions\CreateAction::make()
+                ->label('Novo Log de Acesso'),
+        ];
+    }
+
+    protected function getHeaderWidgets(): array
+    {
+        return [
+            //
         ];
     }
 }

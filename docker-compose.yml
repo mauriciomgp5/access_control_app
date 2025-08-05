@@ -51,7 +51,7 @@ services:
       PMA_HOST: db
       PMA_PORT: 3306
       PMA_USER: root
-      PMA_PASSWORD: root
+      PMA_PASSWORD: rootpass
       UPLOAD_LIMIT: 1G
     ports:
       - "9000:80"

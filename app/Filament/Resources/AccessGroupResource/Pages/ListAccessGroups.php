@@ -13,7 +13,15 @@ class ListAccessGroups extends ListRecords
     protected function getHeaderActions(): array
     {
         return [
-            Actions\CreateAction::make(),
+            Actions\CreateAction::make()
+                ->label('Novo Grupo de Acesso'),
+        ];
+    }
+
+    protected function getHeaderWidgets(): array
+    {
+        return [
+            //
         ];
     }
 }

@@ -7,9 +7,196 @@ use App\Models\Employee;
 use App\Models\AccessLog;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Cache;
 
 class ControlIdService
 {
+    /**
+     * Realiza login na API Control iD e retorna o token de sessão
+     * Baseado na documentação oficial: https://www.controlid.com.br/docs/access-api-pt/primeiros-passos/realizar-login/
+     */
+    public function login(Device $device)
+    {
+        try {
+            $loginData = [
+                'login' => $device->username,
+                'password' => $device->password
+            ];
+
+            $response = Http::timeout(30)
+                ->withHeaders([
+                    'Content-Type' => 'application/json',
+                    'Accept' => 'application/json',
+                ])
+                ->post($device->getConnectionUrl() . '/login.fcgi', $loginData);
+
+            if ($response->successful()) {
+                $data = $response->json();
+                
+                if (isset($data['session'])) {
+                    // Armazena o token de sessão no cache por 30 minutos
+                    $cacheKey = "controlid_session_{$device->id}";
+                    Cache::put($cacheKey, $data['session'], now()->addMinutes(30));
+                    
+                    Log::info("Login realizado com sucesso no dispositivo {$device->name}. Sessão: {$data['session']}");
+                    return $data['session'];
+                }
+            }
+
+            Log::error("Erro no login do dispositivo {$device->name}: " . $response->body());
+            return null;
+
+        } catch (\Exception $e) {
+            Log::error("Exceção no login do dispositivo {$device->name}: " . $e->getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Verifica se a sessão ainda é válida
+     */
+    public function isSessionValid(Device $device)
+    {
+        try {
+            $session = $this->getSession($device);
+            
+            if (!$session) {
+                return false;
+            }
+
+            $response = Http::timeout(10)
+                ->withHeaders([
+                    'Content-Type' => 'application/json',
+                    'Accept' => 'application/json',
+                ])
+                ->post($device->getConnectionUrl() . '/session_is_valid.fcgi', [
+                    'session' => $session
+                ]);
+
+            return $response->successful() && $response->json('valid', false);
+
+        } catch (\Exception $e) {
+            Log::error("Erro ao verificar sessão do dispositivo {$device->name}: " . $e->getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Realiza logout da sessão
+     */
+    public function logout(Device $device)
+    {
+        try {
+            $session = $this->getSession($device);
+            
+            if (!$session) {
+                return true; // Já não há sessão ativa
+            }
+
+            $response = Http::timeout(10)
+                ->withHeaders([
+                    'Content-Type' => 'application/json',
+                    'Accept' => 'application/json',
+                ])
+                ->post($device->getConnectionUrl() . '/logout.fcgi', [
+                    'session' => $session
+                ]);
+
+            // Remove a sessão do cache independente da resposta
+            $cacheKey = "controlid_session_{$device->id}";
+            Cache::forget($cacheKey);
+
+            if ($response->successful()) {
+                Log::info("Logout realizado com sucesso no dispositivo {$device->name}");
+                return true;
+            }
+
+            Log::warning("Erro no logout do dispositivo {$device->name}: " . $response->body());
+            return false;
+
+        } catch (\Exception $e) {
+            Log::error("Exceção no logout do dispositivo {$device->name}: " . $e->getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Obtém a sessão atual do dispositivo (do cache ou faz novo login)
+     */
+    public function getSession(Device $device)
+    {
+        $cacheKey = "controlid_session_{$device->id}";
+        $session = Cache::get($cacheKey);
+
+        if (!$session) {
+            // Se não há sessão no cache, tenta fazer login
+            $session = $this->login($device);
+        } elseif (!$this->isSessionValid($device)) {
+            // Se a sessão expirou, remove do cache e faz novo login
+            Cache::forget($cacheKey);
+            $session = $this->login($device);
+        }
+
+        return $session;
+    }
+
+    /**
+     * Faz uma requisição autenticada para a API Control iD
+     */
+    public function authenticatedRequest(Device $device, $endpoint, $data = [], $method = 'POST')
+    {
+        try {
+            $session = $this->getSession($device);
+            
+            if (!$session) {
+                throw new \Exception("Não foi possível obter sessão válida para o dispositivo {$device->name}");
+            }
+
+            $requestData = array_merge(['session' => $session], $data);
+
+            $response = Http::timeout(30)
+                ->withHeaders([
+                    'Content-Type' => 'application/json',
+                    'Accept' => 'application/json',
+                ])
+                ->$method($device->getConnectionUrl() . $endpoint, $requestData);
+
+            if ($response->successful()) {
+                return $response->json();
+            }
+
+            // Se a sessão expirou, tenta renovar e fazer a requisição novamente
+            if ($response->status() === 401 || $response->status() === 403) {
+                Log::info("Sessão expirada para dispositivo {$device->name}, tentando renovar...");
+                
+                $this->logout($device);
+                $session = $this->login($device);
+                
+                if ($session) {
+                    $requestData['session'] = $session;
+                    
+                    $response = Http::timeout(30)
+                        ->withHeaders([
+                            'Content-Type' => 'application/json',
+                            'Accept' => 'application/json',
+                        ])
+                        ->$method($device->getConnectionUrl() . $endpoint, $requestData);
+                        
+                    if ($response->successful()) {
+                        return $response->json();
+                    }
+                }
+            }
+
+            Log::error("Erro na requisição autenticada para dispositivo {$device->name}: " . $response->body());
+            return null;
+
+        } catch (\Exception $e) {
+            Log::error("Exceção na requisição autenticada para dispositivo {$device->name}: " . $e->getMessage());
+            return null;
+        }
+    }
+
     /**
      * Sincroniza funcionários com um dispositivo Control ID Flex
      */
@@ -23,28 +210,28 @@ class ControlIdService
                 ->active()
                 ->get();
 
-            $response = Http::timeout(30)
-                ->withBasicAuth($device->username, $device->password)
-                ->post($device->getConnectionUrl() . '/api/users/sync', [
-                    'users' => $employees->map(function ($employee) {
-                        return [
-                            'id' => $employee->employee_code,
-                            'name' => $employee->name,
-                            'card_number' => $employee->card_number,
-                            'fingerprint_id' => $employee->fingerprint_id,
-                            'face_id' => $employee->face_id,
-                            'access_groups' => $employee->accessGroups->pluck('code')->toArray(),
-                        ];
-                    })->toArray()
-                ]);
+            $usersData = $employees->map(function ($employee) {
+                return [
+                    'id' => $employee->employee_code,
+                    'name' => $employee->name,
+                    'card_number' => $employee->card_number,
+                    'fingerprint_id' => $employee->fingerprint_id,
+                    'face_id' => $employee->face_id,
+                    'access_groups' => $employee->accessGroups->pluck('code')->toArray(),
+                ];
+            })->toArray();
 
-            if ($response->successful()) {
+            $result = $this->authenticatedRequest($device, '/api/users/sync', [
+                'users' => $usersData
+            ]);
+
+            if ($result !== null) {
                 $device->updateStatus('online');
                 Log::info("Funcionários sincronizados com dispositivo {$device->name}");
                 return true;
             }
 
-            Log::error("Erro ao sincronizar funcionários com dispositivo {$device->name}: " . $response->body());
+            Log::error("Erro ao sincronizar funcionários com dispositivo {$device->name}");
             return false;
 
         } catch (\Exception $e) {
@@ -143,11 +330,9 @@ class ControlIdService
     public function checkDeviceStatus(Device $device)
     {
         try {
-            $response = Http::timeout(10)
-                ->withBasicAuth($device->username, $device->password)
-                ->get($device->getConnectionUrl() . '/api/status');
+            $result = $this->authenticatedRequest($device, '/api/status', [], 'GET');
 
-            if ($response->successful()) {
+            if ($result !== null) {
                 $device->updateStatus('online');
                 return true;
             }
@@ -173,12 +358,10 @@ class ControlIdService
                 $params['since'] = $lastSync->toISOString();
             }
 
-            $response = Http::timeout(30)
-                ->withBasicAuth($device->username, $device->password)
-                ->get($device->getConnectionUrl() . '/api/logs', $params);
+            $result = $this->authenticatedRequest($device, '/api/logs', $params, 'GET');
 
-            if ($response->successful()) {
-                $logs = $response->json('logs', []);
+            if ($result !== null) {
+                $logs = $result['logs'] ?? [];
                 
                 foreach ($logs as $log) {
                     $this->receiveAccessLog($log, $device);
