@@ -1,0 +1,99 @@
+services:
+  app:
+    container_name: access_control_app
+    build: .
+    volumes:
+      - .:/var/www
+    ports:
+      - "8002:80"
+    networks:
+      - app-network
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: always
+    depends_on:
+      - db
+      - redis
+      - mailpit
+      - meilisearch
+
+  mailpit:
+    container_name: access_control_mailpit
+    image: 'axllent/mailpit:latest'
+    ports:
+      - '${FORWARD_MAILPIT_DASHBOARD_PORT:-8025}:8025'
+    networks:
+      - app-network
+    restart: always
+    mem_limit: 500m
+    cpus: "1.0"
+
+  meilisearch:
+    container_name: access_control_meilisearch
+    image: 'getmeili/meilisearch:v1.13'
+    ports:
+      - '${FORWARD_MEILISEARCH_PORT:-7700}:7700'
+    volumes:
+      - 'app-meilisearch:/data.ms'
+    networks:
+      - app-network
+    restart: always
+    environment:
+      - MEILI_MASTER_KEY=MASTER_KEY
+    mem_limit: 500m
+    cpus: "1.0"
+
+  phpmyadmin:
+    image: phpmyadmin:latest
+    container_name: access_control_phpmyadmin
+    # restart: always
+    environment:
+      PMA_HOST: db
+      PMA_PORT: 3306
+      PMA_USER: root
+      PMA_PASSWORD: root
+      UPLOAD_LIMIT: 1G
+    ports:
+      - "9000:80"
+    networks:
+      - app-network
+    restart: always
+
+  redis:
+    container_name: access_control_redis
+    image: 'redis:alpine'
+    ports:
+      - "6379:6379"
+    volumes:
+      - app-redis:/data/redis
+    networks:
+      - app-network
+    restart: always
+
+  db:
+    container_name: access_control_mysql
+    image: 'mysql/mysql-server:8.0'
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: ${DB_DATABASE}
+      MYSQL_USER: ${DB_USERNAME}
+      MYSQL_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - app-mysql:/var/lib/mysql
+    networks:
+      - app-network
+    restart: always
+
+volumes:
+  app-redis:
+    driver: local
+
+  app-mysql:
+    driver: local
+
+  app-meilisearch:
+    driver: local
+
+networks:
+  app-network:
+    driver: bridge
